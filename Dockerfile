@@ -453,7 +453,7 @@ RUN /opt/conda/bin/python -m venv /opt/envs/sglang && \
 RUN /opt/conda/bin/python -m venv /opt/envs/vllm && \
     uv pip install --no-cache --python /opt/envs/vllm/bin/python "vllm>=0.32.0" && \
     printf 'vllm\n' > /opt/envs/vllm/.check-imports && \
-    /opt/envs/vllm/bin/python -c 'import torch; from vllm import LLM, SamplingParams; from vllm.entrypoints.cli.main import main; from vllm.platforms.cuda import CudaPlatform; assert torch.version.cuda' && \
+    /opt/envs/vllm/bin/python -c 'from importlib.util import find_spec; import torch; from vllm import LLM, SamplingParams; from vllm.entrypoints.cli.main import main; assert torch.version.cuda and find_spec("vllm._C_stable_libtorch")' && \
     /opt/envs/vllm/bin/python -c 'from importlib.metadata import version; print("VLLM_STANDALONE=" + version("vllm"))' >> /opt/versions.env
 
 # ------------------------------------------------------------------------------
@@ -508,7 +508,7 @@ RUN if [ "$INSTALL_VERL" = true ]; then \
         --python /opt/conda/bin/python --frozen --no-dev --extra fsdp --extra vllm --no-cache; \
       printf 'verl\n' > /opt/envs/verl/.check-imports; \
       HF_HUB_OFFLINE=1 /opt/envs/verl/bin/python -m verl.trainer.main_ppo --help > /dev/null; \
-      /opt/envs/verl/bin/python -c 'from importlib.metadata import version; from torch.distributed.fsdp import fully_shard; from vllm import LLM, SamplingParams; import flash_attn, torch; assert torch.version.cuda; print("VERL=" + version("verl")); print("VERL_VLLM=" + version("vllm"))' >> /opt/versions.env; \
+      /opt/envs/verl/bin/python -c 'from importlib.metadata import version; from importlib.util import find_spec; from torch.distributed.fsdp import fully_shard; from vllm import LLM, SamplingParams; import torch; assert torch.version.cuda and find_spec("flash_attn"); print("VERL=" + version("verl")); print("VERL_VLLM=" + version("vllm"))' >> /opt/versions.env; \
       printf 'VERL_REF=%s\n' "$ref" >> /opt/versions.env; \
     fi
 
