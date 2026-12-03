@@ -195,8 +195,7 @@ jobs:
           /opt/envs/sglang/bin/python -m pip check
           /opt/envs/sglang/bin/python -c "import sglang, torch, transformers; assert torch.version.cuda; print('sglang', sglang.__version__, '| torch', torch.__version__, '| transformers', transformers.__version__)"
           /opt/envs/vllm/bin/python -m pip check
-          /opt/envs/vllm/bin/python -c 'import torch; from vllm import LLM, SamplingParams; assert torch.version.cuda'
-          /opt/envs/vllm/bin/vllm --version
+          /opt/envs/vllm/bin/python -c 'import torch; from vllm import LLM, SamplingParams; from vllm.entrypoints.cli.main import main; from vllm.platforms.cuda import CudaPlatform; assert torch.version.cuda'
           /opt/envs/label-studio/bin/python -c "import label_studio, torch, importlib.metadata as md; print('label-studio', md.version('label-studio'), '| openai', md.version('openai'), '| pyarrow', md.version('pyarrow'))"
           HF_HUB_OFFLINE=1 /opt/envs/trl/bin/python -c 'from trl import SFTTrainer, DPOTrainer, GRPOTrainer'
           /opt/envs/trl/bin/trl --help > /dev/null

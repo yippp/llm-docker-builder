@@ -453,8 +453,7 @@ RUN /opt/conda/bin/python -m venv /opt/envs/sglang && \
 RUN /opt/conda/bin/python -m venv /opt/envs/vllm && \
     uv pip install --no-cache --python /opt/envs/vllm/bin/python "vllm>=0.32.0" && \
     printf 'vllm\n' > /opt/envs/vllm/.check-imports && \
-    /opt/envs/vllm/bin/python -c 'from vllm import LLM, SamplingParams' && \
-    /opt/envs/vllm/bin/vllm --version && \
+    /opt/envs/vllm/bin/python -c 'import torch; from vllm import LLM, SamplingParams; from vllm.entrypoints.cli.main import main; from vllm.platforms.cuda import CudaPlatform; assert torch.version.cuda' && \
     /opt/envs/vllm/bin/python -c 'from importlib.metadata import version; print("VLLM_STANDALONE=" + version("vllm"))' >> /opt/versions.env
 
 # ------------------------------------------------------------------------------
