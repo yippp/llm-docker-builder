@@ -112,6 +112,7 @@ Actions → `Build Image & Upload Single tar.gz to HuggingFace` → Run workflow
 | 输入 | 说明 |
 | --- | --- |
 | `verify_only` | 构建并检查镜像，跳过 GHCR 推送和 HuggingFace / GitHub Releases 上传 |
+| `export_only` | 从 GHCR 导出已有镜像并上传下载包。需指定 `image_tag` |
 | `install_verl` | 增加 `/opt/envs/verl`，包含 FSDP 训练与 vLLM rollout。默认关闭 |
 | `image_tag` | 留空自动派生 |
 | `hf_repo_id` | HuggingFace Dataset 仓库，默认 `TPAMI/llm-docker-images`，不存在时自动创建。命名空间必须是 **HuggingFace** 用户名，与 GitHub 用户名不一定相同 |
