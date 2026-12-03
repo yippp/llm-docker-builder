@@ -1,0 +1,2 @@
+# TRL 1.x 用于独立训练，基座的 TRL 版本由 ms-swift 决定。
+trl[peft]>=1.19.0

@@ -334,6 +334,7 @@ RUN SITE_PKG=$(python -c "import site; print(site.getsitepackages()[0])") && \
       '        ("PY", f"{sys.version_info[0]}.{sys.version_info[1]}"),' \
       '        ("VLLM", vllm.__version__),' \
       '        ("SWIFT", swift.__version__),' \
+      '        ("TRL_BASE", _ver("trl")),' \
       '        ("TORCH", torch.__version__),' \
       '        ("DEEPSPEED", deepspeed.__version__),' \
       '        ("FLASH_ATTN", _ver("flash-attn")),' \
@@ -441,15 +442,20 @@ RUN mkdir -p /opt/pi-extensions && \
 #     版本（transformers / xgrammar / flashinfer-python / tokenizers /
 #     huggingface-hub / compressed-tensors / cuda-tile 等），而一个环境里同名包
 #     只能存在一份，实际覆盖掉几个取决于 pip 对已满足约束的包会保留。
-#     两者最贵的 torch 2.13.0 与 torchaudio 2.11.0 钉版本恰好一致，于是用
-#     venv --system-site-packages 复用基座这两项，只把不兼容的包装进 venv。
-#     必须用 pip 而不是 uv：pip 尊重 --system-site-packages（只装缺的），
-#     并且拒绝卸载 venv 之外的包——基座因此不会被改坏；uv 这两点都不支持。
+#     使用独立 venv 解析 SGLang 的依赖。PyTorch 版本由 SGLang 决定。
 # ------------------------------------------------------------------------------
-RUN /opt/conda/bin/python -m venv --system-site-packages /opt/envs/sglang && \
-    /opt/envs/sglang/bin/pip install --no-cache-dir "sglang==0.5.21" && \
+RUN /opt/conda/bin/python -m venv /opt/envs/sglang && \
+    uv pip install --no-cache --python /opt/envs/sglang/bin/python "sglang>=0.5.21" && \
     printf 'sglang\n' > /opt/envs/sglang/.check-imports && \
-    /opt/envs/sglang/bin/python -c "import sglang, torch, transformers, importlib.metadata as md; print('sglang', sglang.__version__, '| torch', torch.__version__, '| transformers', transformers.__version__, '| flashinfer', md.version('flashinfer-python'))"
+    /opt/envs/sglang/bin/python -c 'from importlib.metadata import version; print("SGLANG=" + version("sglang"))' >> /opt/versions.env
+
+# 独立 vLLM 使用上游的依赖约束。基座内的 vLLM 仍与 ms-swift 联合解析。
+RUN /opt/conda/bin/python -m venv /opt/envs/vllm && \
+    uv pip install --no-cache --python /opt/envs/vllm/bin/python "vllm>=0.32.0" && \
+    printf 'vllm\n' > /opt/envs/vllm/.check-imports && \
+    /opt/envs/vllm/bin/python -c 'from vllm import LLM, SamplingParams' && \
+    /opt/envs/vllm/bin/vllm --version && \
+    /opt/envs/vllm/bin/python -c 'from importlib.metadata import version; print("VLLM_STANDALONE=" + version("vllm"))' >> /opt/versions.env
 
 # ------------------------------------------------------------------------------
 # 11. 独立环境（二）：label-studio。它要求 openai<2.0 与 pyarrow<25，而基座（按
@@ -464,7 +470,51 @@ RUN /opt/conda/bin/python -m venv --system-site-packages /opt/envs/label-studio 
     /opt/envs/label-studio/bin/python -c "import label_studio, importlib.metadata as md; print('label-studio', md.version('label-studio'), '| openai', md.version('openai'), '| pyarrow', md.version('pyarrow'))"
 
 # ------------------------------------------------------------------------------
-# 12. 环境切换与自检。activate <名字> 列出或切换 /opt/envs 下的环境（用法同
+# 12. 独立训练环境。ms-swift 需要 TRL <1，保留基座内由它解析出的版本。
+#     单独使用 TRL 1.x 时复用基座的 CUDA PyTorch。这里用 pip 读取基座包，
+#     并校验虚拟环境没有替换 torch 或 torchvision。
+# ------------------------------------------------------------------------------
+COPY requirements/ /opt/requirements/
+RUN /opt/conda/bin/python -m venv --system-site-packages /opt/envs/trl && \
+    /opt/conda/bin/python -c 'from importlib.metadata import version; print(*(f"{pkg}=={version(pkg)}" for pkg in ("torch", "torchvision", "torchaudio", "triton")), sep="\n")' > /tmp/trl-torch-constraints.txt && \
+    /opt/envs/trl/bin/python -m pip install --no-cache-dir -c /tmp/trl-torch-constraints.txt -r /opt/requirements/trl.txt && \
+    rm /tmp/trl-torch-constraints.txt && \
+    printf 'trl\n' > /opt/envs/trl/.check-imports && \
+    HF_HUB_OFFLINE=1 /opt/envs/trl/bin/python -c 'from pathlib import Path; import sys, torch, torchvision; from trl import SFTTrainer, DPOTrainer, GRPOTrainer; assert torch.version.cuda; assert all(Path(m.__file__).resolve().is_relative_to(sys.base_prefix) for m in (torch, torchvision)), "TRL 必须使用基座的 torch 和 torchvision"' && \
+    /opt/envs/trl/bin/trl --help > /dev/null && \
+    /opt/envs/trl/bin/python -c 'from importlib.metadata import version; print("TRL=" + version("trl"))' >> /opt/versions.env
+
+# LLaMA-Factory 直接安装上游 main 的源码和指标依赖，构建后记录实际 commit。
+RUN git clone --depth 1 --branch main https://github.com/hiyouga/LlamaFactory.git /opt/LlamaFactory && \
+    /opt/conda/bin/python -m venv /opt/envs/llamafactory && \
+    uv pip install --no-cache --python /opt/envs/llamafactory/bin/python \
+      -e /opt/LlamaFactory -r /opt/LlamaFactory/requirements/metrics.txt \
+      -c /opt/requirements/llamafactory.txt && \
+    /opt/envs/llamafactory/bin/python -m pip check && \
+    printf 'llamafactory\n' > /opt/envs/llamafactory/.check-imports && \
+    HF_HUB_OFFLINE=1 CUDA_VISIBLE_DEVICES='' /opt/envs/llamafactory/bin/llamafactory-cli train --help > /dev/null && \
+    HF_HUB_OFFLINE=1 /opt/envs/llamafactory/bin/python -c 'import jieba, torch, torchvision; from nltk.translate.bleu_score import sentence_bleu; from rouge_chinese import Rouge; assert torch.version.cuda, "LLaMA-Factory 需要 CUDA PyTorch"' && \
+    /opt/envs/llamafactory/bin/python -c 'from importlib.metadata import version; print("LLAMAFACTORY=" + version("llamafactory")); print("LLAMAFACTORY_TRL=" + version("trl"))' >> /opt/versions.env && \
+    printf 'LLAMAFACTORY_COMMIT=%s\n' "$(git -C /opt/LlamaFactory rev-parse HEAD)" >> /opt/versions.env
+
+# veRL 的 FSDP 与 vLLM rollout 依赖由上游锁文件决定，包含配套的 CUDA wheel。
+ARG INSTALL_VERL=false
+RUN if [ "$INSTALL_VERL" = true ]; then \
+      set -e -o pipefail; \
+      repo=https://github.com/verl-project/verl.git; \
+      ref=$(git ls-remote --tags --refs "$repo" | sed -nE 's@.*refs/tags/(v[0-9]+\.[0-9]+\.[0-9]+)$@\1@p' | sort -V | tail -n 1); \
+      test -n "$ref"; \
+      git clone --depth 1 --branch "$ref" "$repo" /opt/verl; \
+      UV_PROJECT_ENVIRONMENT=/opt/envs/verl uv sync --project /opt/verl \
+        --python /opt/conda/bin/python --frozen --no-dev --extra fsdp --extra vllm --no-cache; \
+      printf 'verl\n' > /opt/envs/verl/.check-imports; \
+      HF_HUB_OFFLINE=1 /opt/envs/verl/bin/python -m verl.trainer.main_ppo --help > /dev/null; \
+      /opt/envs/verl/bin/python -c 'from importlib.metadata import version; from torch.distributed.fsdp import fully_shard; from vllm import LLM, SamplingParams; import flash_attn, torch; assert torch.version.cuda; print("VERL=" + version("verl")); print("VERL_VLLM=" + version("vllm"))' >> /opt/versions.env; \
+      printf 'VERL_REF=%s\n' "$ref" >> /opt/versions.env; \
+    fi
+
+# ------------------------------------------------------------------------------
+# 13. 环境切换与自检。activate <名字> 列出或切换 /opt/envs 下的环境（用法同
 #     conda activate）；check-envs 依次验证基座与各 venv，改动其中一个环境后
 #     跑一次就能确认另一个没被波及。注意 check-envs 调用 verify-imports.py 时
 #     必须带 --no-versions：那个脚本默认会重写 /opt/versions.env，而在第 8 步
@@ -484,7 +534,7 @@ RUN printf '%s\n' \
       '# 逐个验证基座与 /opt/envs 下各环境的导入是否正常' \
       'fail=0' \
       'echo "== 基座 /opt/conda =="' \
-      'if python /usr/local/bin/verify-imports.py --no-versions > /tmp/check-envs-base.log 2>&1; then' \
+      'if /opt/conda/bin/python /usr/local/bin/verify-imports.py --no-versions > /tmp/check-envs-base.log 2>&1; then' \
       '  echo "  导入检查通过"' \
       'else' \
       '  echo "  导入检查失败："' \
