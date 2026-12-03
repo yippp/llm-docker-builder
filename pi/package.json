@@ -1,0 +1,14 @@
+{
+  "name": "llm-docker-builder-pi-extensions",
+  "private": true,
+  "dependencies": {
+    "@ff-labs/pi-fff": "latest",
+    "@juicesharp/rpiv-ask-user-question": "latest",
+    "@juicesharp/rpiv-todo": "latest",
+    "@narumitw/pi-lsp": "latest",
+    "pi-background-tasks": "latest",
+    "pi-goal-x": "latest",
+    "pi-hermes-memory": "latest",
+    "pi-powerline-footer": "latest"
+  }
+}

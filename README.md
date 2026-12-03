@@ -18,7 +18,7 @@ GitHub Actions 构建后推送到 GHCR，并导出单个 `.tar.gz` 上传到 Hug
 | 命令行 | tmux（系统级 `/etc/tmux.conf`）、vim、htop、nvtop、fzf、jq、yq、bat、ffmpeg、git-lfs、gh、rsync；rg/fzf/zoxide/lazygit 取上游最新静态二进制 |
 | Shell | zsh（系统级 `/etc/zsh/zz-image.zsh`，不依赖某个用户的 HOME；Jupyter 终端也强制 zsh）：fzf-tab、zsh-autosuggestions、zsh-syntax-highlighting、`z <目录关键词>`、fzf 快捷键。bash 仍用来跑脚本 |
 | 环境管理 | 基座由 conda 提供解释器、uv 装全部依赖；`activate` 列出/切换 `/opt/envs` 下的 venv；`check-envs` 逐个验证基座与各 venv 的导入 |
-| Coding Agent | herdr、pi、qmd、ck。pi 预置 9 个扩展（装在 `/opt/pi-extensions`，`/opt/pi-agent/settings.json` 以绝对路径引用，不依赖 HOME 和运行时 npm 源）和 7 个技能（仓库内 4 个、`lieflat-less-ai-tone` 构建时从上游 GitHub 拉取、`ui-ux-pro-max` 与 `ui-styling` 由 CLI 生成，均位于 `/opt/pi-agent/skills`）。`grill-me` 已包含原 `grilling` 的完整访谈流程。配置目录由 `PI_CODING_AGENT_DIR=/opt/pi-agent` 固定，不写模型、思考强度和凭据。Python 语言服务器为 ruff 与 ty |
+| Coding Agent | Herdr、Pi、qmd、ck。每次构建安装 npm 的最新版 Pi 和 `pi/package.json` 中列出的 8 个扩展。镜像预置 7 个 Pi 技能和 Python 语言服务器 ruff、ty |
 | 中文字体 | Noto Sans CJK + Noto Color Emoji，matplotlib 默认字体已配好，图表中文不再是方框 |
 | 独立环境 | `/opt/envs/vllm`、`/opt/envs/sglang`、`/opt/envs/llamafactory` 各自解析 CUDA PyTorch 和 Python 依赖。`/opt/envs/trl` 和 `/opt/envs/label-studio` 继承基座中兼容的依赖 |
 | 其他 | `/opt/StartLux-Decision`、`/root/.cache/modelscope/_github/Megatron-LM`（由 `MEGATRON_LM_PATH` 指定） |
@@ -83,7 +83,10 @@ TRL_BASE=0.29.1
 TORCH=2.14.0+cu130
 DEEPSPEED=0.20.1
 FLASH_ATTN=2.8.3+cu130torch2.14
-PI=<pi --version>  # 不进 tag，只在这个文件里溯源
+PI=1.7.0
+HERDR=0.9.5
+CK=0.8.1
+QMD=2.9.0
 TRL=1.19.0
 LLAMAFACTORY=0.9.6.dev0
 LLAMAFACTORY_TRL=0.24.0
@@ -99,6 +102,7 @@ cu133-py312-vllm0.33.0-swift4.6.1-rl-vllm0.34.0-sglang1.0.0-trl1.19.0-lfc43870d
 `workflow_dispatch` 的 `image_tag` 留空即自动派生，填写后使用指定值。
 
 `FLASH_ATTN=none` 表示没匹配到预编译轮子。
+Pi 扩展的实际版本见 `/opt/pi-agent/extension-versions.json`。构建时允许忽略过期的扩展 peer dependency 声明，CI 使用镜像中的 Pi 检查启动、命令注册和后台任务执行。
 GHCR 地址为 `ghcr.io/<owner>/llm-env:<tag>`，HuggingFace 上的文件名为 `llm-env-<tag>.tar.gz`。
 
 ## 触发构建
@@ -164,6 +168,22 @@ label-studio 在 venv 里启动（端口避开 code-server 的 8080）：
 ```bash
 /opt/envs/label-studio/bin/label-studio start --port 8090
 ```
+
+### Pi、Herdr 与 qmd
+
+Pi 首次启动时将镜像默认配置复制到 `~/.pi/agent/settings.json`，或者复制到 `PI_CODING_AGENT_DIR` 指定的目录。已有 `settings.json` 会原样保留。预装扩展与技能仍从 `/opt` 加载。将配置目录挂载到持久卷即可保留登录状态、模型配置和会话。例如，使用已有工作目录启动容器时加入以下选项：
+
+```bash
+docker run --rm -it \
+  -e PI_CODING_AGENT_DIR=/state/pi-agent \
+  -v llm-pi-state:/state \
+  -v "$PWD:/workspace" \
+  ghcr.io/yippp/llm-env:<tag> pi
+```
+
+Herdr 安装在 `/usr/local/bin`。经 SSH 重连时，在原来的容器或宿主机上用同一用户执行 `herdr --session <name>`。从手机验收时，确认能进入原会话、看到运行中的 Pi 子代理，并向指定子代理发送消息。
+
+qmd 的语义检索需要 GGUF 模型。在可联网的环境中运行 `qmd pull` 下载模型，并将 `$XDG_CACHE_HOME/qmd`（默认 `~/.cache/qmd`）放在持久卷上。CI 使用临时文档集验证 `qmd search` 的关键词检索。
 
 ### 训练环境
 

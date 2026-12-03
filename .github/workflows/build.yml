@@ -164,29 +164,21 @@ jobs:
           jupyter lab --version && jupyter notebook --version
           jupyter kernelspec list | grep -E 'python3[0-9]+'
           node -v && npm -v && bun -v
-          which herdr && herdr --help > /dev/null
-          which pi && pi --version
-          which ck && ck --version
-          which qmd && qmd --help > /dev/null
+          test "$(command -v herdr)" = /usr/local/bin/herdr
+          test "$(command -v ck)" = /usr/local/bin/ck
+          herdr --version
+          pi --version
+          ck --version
+          qmd --version
           EOF
 
-          echo "=== [1.5/3] 验证 pi 预置（扩展、技能、加载）==="
-          docker run --rm -i local-test:verify bash -s <<'EOF'
+          echo "=== [1.5/3] 验证非 root 用户的 Pi、Herdr 和 qmd ==="
+          docker run --rm --network none --user 65534:65534 -i local-test:verify bash -s <<'EOF'
           set -e
-          test "$PI_CODING_AGENT_DIR" = /opt/pi-agent
-          jq -e '.packages | length == 9' /opt/pi-agent/settings.json > /dev/null
-          jq -e '[.packages[] | select(startswith("/opt/pi-extensions/node_modules/"))] | length == 9' /opt/pi-agent/settings.json > /dev/null
-          echo '9 个扩展均为 /opt 路径引用（不依赖 HOME）: OK'
-          for s in renhua lieflat-less-ai-tone writing-for-agents grill-me impeccable ui-ux-pro-max ui-styling; do
-            test -f "/opt/pi-agent/skills/$s/SKILL.md"
-          done
-          echo '7 个技能都在 /opt/pi-agent/skills: OK'
-          test -x /opt/impeccable/impeccable && echo 'impeccable 引擎: OK'
-          out=$(HOME=/tmp/pi-home-remap pi -p x 2>&1 || true)
-          if echo "$out" | grep -q 'Failed to load extension'; then
-            echo 'HOME 改掉后扩展加载失败：'; echo "$out" | head -n 5; exit 1
-          fi
-          echo 'HOME 改掉后扩展仍加载: OK'
+          agent_test_home=$(mktemp -d)
+          env HOME="$agent_test_home" herdr --version
+          test -x /opt/impeccable/impeccable
+          env HOME="$agent_test_home" python /opt/pi-agent/check-tools.py
           EOF
 
           echo "=== [1.6/3] 验证独立环境与 check-envs ==="
@@ -204,8 +196,7 @@ jobs:
           python -c "import torch, transformers, vllm; print('基座未被动过: torch', torch.__version__, '| transformers', transformers.__version__, '| vllm', vllm.__version__)"
           python -c "import importlib.metadata as md; print('基座 openai', md.version('openai'), '| pyarrow', md.version('pyarrow'))"
           grep -q '^CU=' /opt/versions.env && echo '/opt/versions.env 仍含 CU 字段: OK'
-          grep -q '^PI=' /opt/versions.env && echo '/opt/versions.env 含 PI 字段: OK'
-          for key in VLLM_STANDALONE SGLANG TRL_BASE TRL LLAMAFACTORY LLAMAFACTORY_TRL LLAMAFACTORY_COMMIT; do
+          for key in PI HERDR CK QMD VLLM_STANDALONE SGLANG TRL_BASE TRL LLAMAFACTORY LLAMAFACTORY_TRL LLAMAFACTORY_COMMIT; do
             grep -E "^${key}=.+$" /opt/versions.env
           done
           if [ "$INSTALL_VERL" = true ]; then
