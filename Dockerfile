@@ -504,8 +504,14 @@ RUN if [ "$INSTALL_VERL" = true ]; then \
       ref=$(git ls-remote --tags --refs "$repo" | sed -nE 's@.*refs/tags/(v[0-9]+\.[0-9]+\.[0-9]+)$@\1@p' | sort -V | tail -n 1); \
       test -n "$ref"; \
       git clone --depth 1 --branch "$ref" "$repo" /opt/verl; \
+      sync_args=(); \
+      if [ "$ref" = v0.9.1 ]; then sync_args+=(--no-install-package flash-attn); fi; \
       UV_PROJECT_ENVIRONMENT=/opt/envs/verl uv sync --project /opt/verl \
-        --python /opt/conda/bin/python --frozen --no-dev --extra fsdp --extra vllm --no-cache; \
+        --python /opt/conda/bin/python --frozen --no-dev --extra fsdp --extra vllm --no-cache "${sync_args[@]}"; \
+      if [ "$ref" = v0.9.1 ]; then \
+        uv pip install --no-cache --no-deps --require-hashes --python /opt/envs/verl/bin/python \
+          -r /opt/requirements/verl-v0.9.1-flash-attn.txt; \
+      fi; \
       printf 'verl\n' > /opt/envs/verl/.check-imports; \
       HF_HUB_OFFLINE=1 /opt/envs/verl/bin/python -m verl.trainer.main_ppo --help > /dev/null; \
       /opt/envs/verl/bin/python -c 'from importlib.metadata import version; from importlib.util import find_spec; from torch.distributed.fsdp import fully_shard; from vllm import LLM, SamplingParams; import torch; assert torch.version.cuda and find_spec("flash_attn"); print("VERL=" + version("verl")); print("VERL_VLLM=" + version("vllm"))' >> /opt/versions.env; \

@@ -189,6 +189,7 @@ deactivate
 LLaMA-Factory 的源码和训练示例位于 `/opt/LlamaFactory`。该环境单独安装 CUDA PyTorch，会增加镜像体积。上游的 `requirements/deepspeed.txt` 要求 DeepSpeed `<=0.18.4`。该版本和镜像的 PyTorch 2.14、CUDA 13.3 组合尚未验证，因此默认使用 PyTorch 的训练后端。需要 DeepSpeed 时，先确认对应的 PyTorch、CUDA 与算子编译组合。
 
 启用 `install_verl` 后，构建使用 veRL 最新稳定 tag 的 `uv.lock` 安装配套的 PyTorch、vLLM 和训练算子。veRL 0.9.1 的组合包含 PyTorch 2.11.0 和 vLLM 0.24.0。版本与上游 tag 记录在 `/opt/versions.env`，镜像标签附加 veRL 版本。本地构建可传 `--build-arg INSTALL_VERL=true`。
+veRL 0.9.1 锁文件中的 FlashAttention 下载地址返回 404。这个版本改用官方 wheelhouse 中适配 PyTorch 2.11.0 和 CUDA 13.0 的构建，并校验 SHA-256。
 
 ```bash
 activate verl

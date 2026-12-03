@@ -1,0 +1,3 @@
+# veRL 0.9.1 锁文件中的下载地址已失效。使用官方 wheelhouse 的同版本构建（CPython 3.12、PyTorch 2.11.0、CUDA 13.0）。
+flash-attn @ https://github.com/verl-project/verl-wheelhouse/releases/download/flash-attention-v2.8.3-py3.12-torch2.11.0-cu130/flash_attn-2.8.3%2Bcute.split.d51a4a1-cp312-cp312-linux_x86_64.whl \
+    --hash=sha256:aedfdfb86a3bdeb89edd44249a1fc4b14bed034bcaa59226597d787be8d0f77a
