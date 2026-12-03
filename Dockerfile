@@ -41,12 +41,6 @@ ENV DEBIAN_FRONTEND=noninteractive \
     PIP_NO_CACHE_DIR=1 \
     UV_SYSTEM_PYTHON=1 \
     IMPECCABLE_BIN=/opt/impeccable/impeccable \
-    # pi 的配置目录默认是 ~/.pi/agent。平台把 HOME 改掉之后，写在 /root 下的
-    # settings.json 和技能都不会被读到。固定到 /opt/pi-agent，与 HOME 无关。
-    # 没有 PI_CONFIG_DIR，对应变量是 PI_CODING_AGENT_DIR。要改读持久卷上的用户配置，
-    # 把这个变量指过去即可；扩展仍在 /opt/pi-extensions，按绝对路径引用。
-    # 这里不写模型、思考强度和凭据，那些是使用者自己的配置。
-    PI_CODING_AGENT_DIR=/opt/pi-agent \
     SHELL=/bin/zsh \
     # 关闭 pi 自身的后台联网：pi.dev 的版本检查在内网不可达，模型目录刷新同理。
     # 这两个变量按「非空即生效」判断，恢复联网要 unset 而不是设 0。
@@ -129,16 +123,29 @@ RUN wget -q https://github.com/conda-forge/miniforge/releases/download/${MINIFOR
 # ------------------------------------------------------------------------------
 # 3. 安装 AI Coding Agent 套件: herdr + pi + BeaconBay/ck + qmd
 # ------------------------------------------------------------------------------
-RUN curl -fsSL https://herdr.dev/install.sh | sh && \
-    npm install -g --ignore-scripts @earendil-works/pi-coding-agent && \
-    npm install -g @tobilu/qmd @beaconbay/ck-search && \
-    npm cache clean --force && \
-    curl -fsSL https://api.github.com/repos/BeaconBay/ck/releases/latest -o /tmp/ck.json || echo "{}" > /tmp/ck.json && \
-    CK_URL=$(jq -r '.assets[]? | select(.name | contains("x86_64-unknown-linux-gnu.tar.gz")) | .browser_download_url' /tmp/ck.json | head -n 1) && \
-    if [ -n "$CK_URL" ]; then \
-      curl -fsSL "$CK_URL" | tar -xz -C /usr/local/bin && chmod +x /usr/local/bin/ck; \
-    fi && \
-    rm -f /tmp/ck.json
+RUN set -euo pipefail; \
+    tmp=$(mktemp -d); \
+    trap 'rm -rf "$tmp"' EXIT; \
+    curl -fsSL --retry 3 https://herdr.dev/install.sh -o "$tmp/herdr-install.sh"; \
+    HERDR_INSTALL_DIR=/usr/local/bin sh "$tmp/herdr-install.sh"; \
+    ck_base=https://github.com/BeaconBay/ck/releases; \
+    ck_release=$(curl -fsSL --retry 3 -o /dev/null -w '%{url_effective}' "$ck_base/latest"); \
+    ck_tag=${ck_release#"$ck_base/tag/"}; \
+    [[ "$ck_tag" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+$ ]]; \
+    ck_asset="ck-${ck_tag#v}-x86_64-unknown-linux-gnu.tar.gz"; \
+    curl -fsSL --retry 3 "$ck_base/download/$ck_tag/$ck_asset" -o "$tmp/$ck_asset"; \
+    curl -fsSL --retry 3 "$ck_base/download/$ck_tag/$ck_asset.sha256" -o "$tmp/$ck_asset.sha256"; \
+    (cd "$tmp" && sha256sum --strict -c "$ck_asset.sha256"); \
+    tar -xzf "$tmp/$ck_asset" -C "$tmp" ./ck; \
+    install -m 0755 "$tmp/ck" /usr/local/bin/ck; \
+    herdr --version; \
+    ck --version
+
+RUN npm install --global --prefix /opt/pi-runtime --ignore-scripts @earendil-works/pi-coding-agent@latest && \
+    npm install --global @tobilu/qmd@latest && \
+    npm cache clean --force
+
+COPY --chmod=755 pi/launch-pi.sh /usr/local/bin/pi
 
 # ------------------------------------------------------------------------------
 # 4. 安装 vLLM（>=0.32.0 浮动），并把 torch 系列的实际版本导出为 /tmp/torch_constraints.txt，
@@ -288,7 +295,7 @@ RUN SITE_PKG=$(python -c "import site; print(site.getsitepackages()[0])") && \
     printf '%s\n' 'c.ServerApp.terminado_settings = {"shell_command": ["/bin/zsh", "-l"]}' > /etc/jupyter/jupyter_server_config.py && \
     printf '%s\n' \
       '#!/usr/bin/env python3' \
-      'import importlib, subprocess, sys' \
+      'import importlib, re, subprocess, sys' \
       'MODS = """numpy pyarrow scipy sklearn cv2 pandas pydantic openai' \
       'torch torchvision torchaudio transformers datasets peft trl deepspeed' \
       'modelscope vllm swift timm decord librosa audioread soundfile einops' \
@@ -313,13 +320,12 @@ RUN SITE_PKG=$(python -c "import site; print(site.getsitepackages()[0])") && \
       'print("全部核心模块导入成功 | vllm", vllm.__version__, "| ms-swift", swift.__version__)' \
       'print("torch", torch.__version__, "| transformers", transformers.__version__,' \
       '      "| deepspeed", deepspeed.__version__, "| pydantic", pydantic.__version__)' \
-      'try:' \
-      '    pi_ver = subprocess.check_output(["pi", "--version"], text=True).strip().split()[-1]' \
-      'except Exception as exc:' \
-      '    pi_ver = "none"' \
-      '    print("pi --version 失败:", exc)' \
-      'else:' \
-      '    print("pi", pi_ver)' \
+      'def _cli_version(*args):' \
+      '    output = subprocess.check_output(args, text=True).strip()' \
+      '    match = re.search(r"\b\d+\.\d+\.\d+(?:[-+][\w.-]+)?\b", output)' \
+      '    if not match:' \
+      '        raise ValueError(f"Cannot read version from {args}: {output}")' \
+      '    return match.group(0)' \
       'import importlib.metadata as md' \
       'def _ver(pkg):' \
       '    try:' \
@@ -334,10 +340,14 @@ RUN SITE_PKG=$(python -c "import site; print(site.getsitepackages()[0])") && \
       '        ("PY", f"{sys.version_info[0]}.{sys.version_info[1]}"),' \
       '        ("VLLM", vllm.__version__),' \
       '        ("SWIFT", swift.__version__),' \
+      '        ("TRL_BASE", _ver("trl")),' \
       '        ("TORCH", torch.__version__),' \
       '        ("DEEPSPEED", deepspeed.__version__),' \
       '        ("FLASH_ATTN", _ver("flash-attn")),' \
-      '        ("PI", pi_ver),' \
+      '        ("PI", _cli_version("/opt/pi-runtime/bin/pi", "--version")),' \
+      '        ("HERDR", _cli_version("herdr", "--version")),' \
+      '        ("CK", _cli_version("ck", "--version")),' \
+      '        ("QMD", _cli_version("qmd", "--version")),' \
       '    ]:' \
       '        line = key + "=" + str(val)' \
       '        fh.write(line + "\n")' \
@@ -357,7 +367,7 @@ RUN SITE_PKG=$(python -c "import site; print(site.getsitepackages()[0])") && \
 #    `env -u PI_OFFLINE -u PI_SKIP_VERSION_CHECK pi`。
 #    扩展必须选 Node 构建：镜像里的 pi 由 npm 全局安装、跑在 Node 上，Bun 专用
 #    构建（opensec-pi-fff / opensec-pi-todo 就是）加载时会抛错并让 pi 直接退出。
-#    对应包分别换成 @ff-labs/pi-fff 与 @juicesharp/rpiv-todo，下面另做构建期拦截。
+#    选择 @ff-labs/pi-fff 与 @juicesharp/rpiv-todo，CI 使用最新版 Pi 验证实际加载。
 #    凭据文件（auth.json / models.json 等）不写入，由使用者在容器内自行配置。
 #    ruff 与 ty 对应 pi-lsp 内置目录里仅有的两个 Python 语言服务器（ruff server /
 #    ty server）；python-lsp-server 是第 6 步为 JupyterLab 装的，两者互不干扰。
@@ -370,47 +380,16 @@ RUN SITE_PKG=$(python -c "import site; print(site.getsitepackages()[0])") && \
 #    /root/.pi 下的绝对路径会静默失效。
 # ------------------------------------------------------------------------------
 COPY pi/skills/ /opt/pi-agent/skills/
-RUN mkdir -p /opt/pi-extensions && \
-    printf '%s\n' \
-      '{' \
-      '  "name": "pi-extensions",' \
-      '  "private": true,' \
-      '  "dependencies": {' \
-      '    "@dietrichgebert/ponytail": "^5.3.2",' \
-      '    "@ff-labs/pi-fff": "^0.11.0",' \
-      '    "@juicesharp/rpiv-ask-user-question": "^2.13.9",' \
-      '    "@juicesharp/rpiv-todo": "^2.13.9",' \
-      '    "@narumitw/pi-lsp": "^0.49.8",' \
-      '    "pi-background-tasks": "^2.6.10",' \
-      '    "pi-goal-x": "^0.32.3",' \
-      '    "pi-hermes-memory": "^0.9.11",' \
-      '    "pi-powerline-footer": "^0.20.2"' \
-      '  }' \
-      '}' > /opt/pi-extensions/package.json && \
-    cd /opt/pi-extensions && \
+COPY pi/package.json /opt/pi-extensions/package.json
+COPY pi/check-tools.py /opt/pi-agent/check-tools.py
+RUN cd /opt/pi-extensions && \
     npm install --omit=dev --legacy-peer-deps --no-audit --no-fund && \
     npm cache clean --force && \
-    for p in @dietrichgebert/ponytail @ff-labs/pi-fff @juicesharp/rpiv-ask-user-question @juicesharp/rpiv-todo @narumitw/pi-lsp pi-background-tasks pi-goal-x pi-hermes-memory pi-powerline-footer; do \
-      test -d "/opt/pi-extensions/node_modules/$p" || { echo "pi 扩展未装成功: $p"; exit 1; }; \
-      if grep -rqs "is a Bun build" "/opt/pi-extensions/node_modules/$p"; then \
-        echo "$p 是 Bun 专用构建，在 Node 下会加载失败"; exit 1; \
-      fi; \
-    done && \
-    printf '%s\n' \
-      '{' \
-      '  "theme": "dark",' \
-      '  "packages": [' \
-      '    "/opt/pi-extensions/node_modules/@dietrichgebert/ponytail",' \
-      '    "/opt/pi-extensions/node_modules/@ff-labs/pi-fff",' \
-      '    "/opt/pi-extensions/node_modules/@juicesharp/rpiv-ask-user-question",' \
-      '    "/opt/pi-extensions/node_modules/@juicesharp/rpiv-todo",' \
-      '    "/opt/pi-extensions/node_modules/@narumitw/pi-lsp",' \
-      '    "/opt/pi-extensions/node_modules/pi-background-tasks",' \
-      '    "/opt/pi-extensions/node_modules/pi-goal-x",' \
-      '    "/opt/pi-extensions/node_modules/pi-hermes-memory",' \
-      '    "/opt/pi-extensions/node_modules/pi-powerline-footer"' \
-      '  ]' \
-      '}' > /opt/pi-agent/settings.json && \
+    jq '{theme: "dark", packages: (.dependencies | keys | map("/opt/pi-extensions/node_modules/" + .)), skills: ["/opt/pi-agent/skills"]}' \
+      package.json > /opt/pi-agent/settings.json && \
+    node -e 'const {dependencies} = require("./package.json"); const versions = Object.fromEntries(Object.keys(dependencies).map(name => [name, require(`./node_modules/${name}/package.json`).version])); console.log(JSON.stringify(versions, null, 2));' \
+      > /opt/pi-agent/extension-versions.json && \
+    cat /opt/pi-agent/extension-versions.json && \
     IMP_VER=$(cat /opt/pi-agent/skills/impeccable/scripts/VERSION) && \
     mkdir -p /opt/impeccable && \
     curl -fsSL "https://github.com/pbakaus/impeccable/releases/download/engine-v${IMP_VER}/impeccable-linux-x64" -o /opt/impeccable/impeccable-linux-x64 && \
@@ -441,15 +420,19 @@ RUN mkdir -p /opt/pi-extensions && \
 #     版本（transformers / xgrammar / flashinfer-python / tokenizers /
 #     huggingface-hub / compressed-tensors / cuda-tile 等），而一个环境里同名包
 #     只能存在一份，实际覆盖掉几个取决于 pip 对已满足约束的包会保留。
-#     两者最贵的 torch 2.13.0 与 torchaudio 2.11.0 钉版本恰好一致，于是用
-#     venv --system-site-packages 复用基座这两项，只把不兼容的包装进 venv。
-#     必须用 pip 而不是 uv：pip 尊重 --system-site-packages（只装缺的），
-#     并且拒绝卸载 venv 之外的包——基座因此不会被改坏；uv 这两点都不支持。
+#     使用独立 venv 解析 SGLang 的依赖。PyTorch 版本由 SGLang 决定。
 # ------------------------------------------------------------------------------
-RUN /opt/conda/bin/python -m venv --system-site-packages /opt/envs/sglang && \
-    /opt/envs/sglang/bin/pip install --no-cache-dir "sglang==0.5.21" && \
+RUN /opt/conda/bin/python -m venv /opt/envs/sglang && \
+    uv pip install --no-cache --python /opt/envs/sglang/bin/python "sglang>=0.5.21" && \
     printf 'sglang\n' > /opt/envs/sglang/.check-imports && \
-    /opt/envs/sglang/bin/python -c "import sglang, torch, transformers, importlib.metadata as md; print('sglang', sglang.__version__, '| torch', torch.__version__, '| transformers', transformers.__version__, '| flashinfer', md.version('flashinfer-python'))"
+    /opt/envs/sglang/bin/python -c 'from importlib.metadata import version; print("SGLANG=" + version("sglang"))' >> /opt/versions.env
+
+# 独立 vLLM 使用上游的依赖约束。基座内的 vLLM 仍与 ms-swift 联合解析。
+RUN /opt/conda/bin/python -m venv /opt/envs/vllm && \
+    uv pip install --no-cache --python /opt/envs/vllm/bin/python "vllm>=0.32.0" && \
+    printf 'vllm\n' > /opt/envs/vllm/.check-imports && \
+    /opt/envs/vllm/bin/python -c 'from importlib.util import find_spec; import torch; from vllm import LLM, SamplingParams; from vllm.entrypoints.cli.main import main; assert torch.version.cuda and find_spec("vllm._C_stable_libtorch")' && \
+    /opt/envs/vllm/bin/python -c 'from importlib.metadata import version; print("VLLM_STANDALONE=" + version("vllm"))' >> /opt/versions.env
 
 # ------------------------------------------------------------------------------
 # 11. 独立环境（二）：label-studio。它要求 openai<2.0 与 pyarrow<25，而基座（按
@@ -464,7 +447,57 @@ RUN /opt/conda/bin/python -m venv --system-site-packages /opt/envs/label-studio 
     /opt/envs/label-studio/bin/python -c "import label_studio, importlib.metadata as md; print('label-studio', md.version('label-studio'), '| openai', md.version('openai'), '| pyarrow', md.version('pyarrow'))"
 
 # ------------------------------------------------------------------------------
-# 12. 环境切换与自检。activate <名字> 列出或切换 /opt/envs 下的环境（用法同
+# 12. 独立训练环境。ms-swift 需要 TRL <1，保留基座内由它解析出的版本。
+#     单独使用 TRL 1.x 时复用基座的 CUDA PyTorch。这里用 pip 读取基座包，
+#     并校验虚拟环境没有替换 torch 或 torchvision。
+# ------------------------------------------------------------------------------
+COPY requirements/ /opt/requirements/
+RUN /opt/conda/bin/python -m venv --system-site-packages /opt/envs/trl && \
+    /opt/conda/bin/python -c 'from importlib.metadata import version; print(*(f"{pkg}=={version(pkg)}" for pkg in ("torch", "torchvision", "torchaudio", "triton")), sep="\n")' > /tmp/trl-torch-constraints.txt && \
+    /opt/envs/trl/bin/python -m pip install --no-cache-dir -c /tmp/trl-torch-constraints.txt -r /opt/requirements/trl.txt && \
+    rm /tmp/trl-torch-constraints.txt && \
+    printf 'trl\n' > /opt/envs/trl/.check-imports && \
+    HF_HUB_OFFLINE=1 /opt/envs/trl/bin/python -c 'from pathlib import Path; import sys, torch, torchvision; from trl import SFTTrainer, DPOTrainer, GRPOTrainer; assert torch.version.cuda; assert all(Path(m.__file__).resolve().is_relative_to(sys.base_prefix) for m in (torch, torchvision)), "TRL 必须使用基座的 torch 和 torchvision"' && \
+    /opt/envs/trl/bin/trl --help > /dev/null && \
+    /opt/envs/trl/bin/python -c 'from importlib.metadata import version; print("TRL=" + version("trl"))' >> /opt/versions.env
+
+# LLaMA-Factory 直接安装上游 main 的源码和指标依赖，构建后记录实际 commit。
+RUN git clone --depth 1 --branch main https://github.com/hiyouga/LlamaFactory.git /opt/LlamaFactory && \
+    /opt/conda/bin/python -m venv /opt/envs/llamafactory && \
+    uv pip install --no-cache --python /opt/envs/llamafactory/bin/python \
+      -e /opt/LlamaFactory -r /opt/LlamaFactory/requirements/metrics.txt \
+      -c /opt/requirements/llamafactory.txt && \
+    /opt/envs/llamafactory/bin/python -m pip check && \
+    printf 'llamafactory\n' > /opt/envs/llamafactory/.check-imports && \
+    HF_HUB_OFFLINE=1 CUDA_VISIBLE_DEVICES='' /opt/envs/llamafactory/bin/llamafactory-cli train --help > /dev/null && \
+    HF_HUB_OFFLINE=1 /opt/envs/llamafactory/bin/python -c 'import jieba, torch, torchvision; from nltk.translate.bleu_score import sentence_bleu; from rouge_chinese import Rouge; assert torch.version.cuda, "LLaMA-Factory 需要 CUDA PyTorch"' && \
+    /opt/envs/llamafactory/bin/python -c 'from importlib.metadata import version; print("LLAMAFACTORY=" + version("llamafactory")); print("LLAMAFACTORY_TRL=" + version("trl"))' >> /opt/versions.env && \
+    printf 'LLAMAFACTORY_COMMIT=%s\n' "$(git -C /opt/LlamaFactory rev-parse HEAD)" >> /opt/versions.env
+
+# veRL 的 FSDP 与 vLLM rollout 依赖由上游锁文件决定，包含配套的 CUDA wheel。
+ARG INSTALL_VERL=false
+RUN if [ "$INSTALL_VERL" = true ]; then \
+      set -e -o pipefail; \
+      repo=https://github.com/verl-project/verl.git; \
+      ref=$(git ls-remote --tags --refs "$repo" | sed -nE 's@.*refs/tags/(v[0-9]+\.[0-9]+\.[0-9]+)$@\1@p' | sort -V | tail -n 1); \
+      test -n "$ref"; \
+      git clone --depth 1 --branch "$ref" "$repo" /opt/verl; \
+      sync_args=(); \
+      if [ "$ref" = v0.9.1 ]; then sync_args+=(--no-install-package flash-attn); fi; \
+      UV_PROJECT_ENVIRONMENT=/opt/envs/verl uv sync --project /opt/verl \
+        --python /opt/conda/bin/python --frozen --no-dev --extra fsdp --extra vllm --no-cache "${sync_args[@]}"; \
+      if [ "$ref" = v0.9.1 ]; then \
+        uv pip install --no-cache --no-deps --require-hashes --python /opt/envs/verl/bin/python \
+          -r /opt/requirements/verl-v0.9.1-flash-attn.txt; \
+      fi; \
+      printf 'verl\n' > /opt/envs/verl/.check-imports; \
+      HF_HUB_OFFLINE=1 /opt/envs/verl/bin/python -m verl.trainer.main_ppo --help > /dev/null; \
+      /opt/envs/verl/bin/python -c 'from importlib.metadata import version; from importlib.util import find_spec; from torch.distributed.fsdp import fully_shard; from vllm import LLM, SamplingParams; import torch; assert torch.version.cuda and find_spec("flash_attn"); print("VERL=" + version("verl")); print("VERL_VLLM=" + version("vllm"))' >> /opt/versions.env; \
+      printf 'VERL_REF=%s\n' "$ref" >> /opt/versions.env; \
+    fi
+
+# ------------------------------------------------------------------------------
+# 13. 环境切换与自检。activate <名字> 列出或切换 /opt/envs 下的环境（用法同
 #     conda activate）；check-envs 依次验证基座与各 venv，改动其中一个环境后
 #     跑一次就能确认另一个没被波及。注意 check-envs 调用 verify-imports.py 时
 #     必须带 --no-versions：那个脚本默认会重写 /opt/versions.env，而在第 8 步
@@ -484,7 +517,7 @@ RUN printf '%s\n' \
       '# 逐个验证基座与 /opt/envs 下各环境的导入是否正常' \
       'fail=0' \
       'echo "== 基座 /opt/conda =="' \
-      'if python /usr/local/bin/verify-imports.py --no-versions > /tmp/check-envs-base.log 2>&1; then' \
+      'if /opt/conda/bin/python /usr/local/bin/verify-imports.py --no-versions > /tmp/check-envs-base.log 2>&1; then' \
       '  echo "  导入检查通过"' \
       'else' \
       '  echo "  导入检查失败："' \
